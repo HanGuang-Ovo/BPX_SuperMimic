@@ -3,6 +3,7 @@ import torch
 from torch.nn import functional as F
 
 from ..tasks.obs_contract import VELOCITY
+from ..tasks.mdp.dynamic_commands import BRAKE, RECOVERY
 
 
 def optimize(loss, network, optimizer, clip):
@@ -45,15 +46,28 @@ def model_loss(model, sample):
     return window_errors(model, sample).sum() / sample[-1].sum().clamp_min(1)
 
 
+def weighted_model_loss(errors, valid, phase, weight):
+    """误差按有效转移归一化，强化制动和恢复帧，终止后的填充不计权。"""
+    count = valid.sum().clamp_min(1)
+    if phase is None:
+        return errors.sum() / count, {}
+    focus = ((phase == BRAKE) | (phase == RECOVERY)) & valid
+    weights = (valid.float() + focus.float() * (weight - 1.))
+    loss = (errors * weights).sum() / weights.sum().clamp_min(1.e-8)
+    return loss, {"model/brake_recovery_fraction": focus.sum() / count,
+                  "model/weighted_loss": loss.detach()}
+
+
 def fit_model(model, buffer, optimizer, agent):
-    sample = buffer.sample(agent["model_batch"], agent["model_horizon"])
+    sample, phase = buffer.sample(agent["model_batch"], agent["model_horizon"], with_phase=True)
     state, _, actions, targets, valid = sample
     if getattr(model, "norm_io", False):
         terrain = model.terrain(state, state.new_zeros(len(state), 4))
         model.update_norm(state, actions[0], terrain, targets[0], valid[0])
     errors = window_errors(model, sample)
-    loss = errors.sum() / valid.sum().clamp_min(1)
+    loss, metrics = weighted_model_loss(errors, valid, phase, buffer.brake_weight)
     norm = optimize(loss, model, optimizer, agent["grad_clip"])
     last = errors[-1].detach().sum() / valid[-1].sum().clamp_min(1)
-    return {"model/loss": loss.detach(), "model/grad": norm, "model/last_error": last,
+    return {**metrics, "model/loss": errors.detach().sum() / valid.sum().clamp_min(1),
+            "model/grad": norm, "model/last_error": last,
             "model/last_valid": valid[-1].float().mean()}

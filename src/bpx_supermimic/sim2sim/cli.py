@@ -29,6 +29,10 @@ def _parse_args(argv=None):
     parser.add_argument("--policy", dest="policy_override", type=Path, help="覆盖 TOML 中的策略路径")
     parser.add_argument("--log", type=Path, help="逐物理步写入新的 CSV 文件")
     parser.add_argument("--overlay", action=argparse.BooleanOptionalAction, help="显示窗口状态信息")
+    parser.add_argument("--prediction", action=argparse.BooleanOptionalAction, help="显示世界模型预测虚影")
+    parser.add_argument("--prediction-steps", type=int, help="预测策略步数，1–32")
+    parser.add_argument("--prediction-alpha", type=float, help="虚影不透明度，范围 (0, 1]")
+    parser.add_argument("--prediction-log", type=Path, help="逐策略步写入独立的预测状态 CSV")
     parser.add_argument("--follow-camera", action=argparse.BooleanOptionalAction, help="相机跟随机身")
     parser.add_argument("--torque-plot", action=argparse.BooleanOptionalAction, help="显示 12 关节实际力矩")
     parser.add_argument("--velocity-plot", action=argparse.BooleanOptionalAction, help="显示指令与实际速度")
@@ -103,6 +107,14 @@ def _parse_args(argv=None):
     options.update({key: value for key, value in vars(cli).items() if value is not None})
     if "policy_override" in options:
         options["policy"] = options.pop("policy_override")
+    if not 1 <= options["prediction_steps"] <= 32 or not 0 < options["prediction_alpha"] <= 1:
+        parser.error("预测步数须为 1–32，不透明度须在 (0, 1] 内")
+    if getattr(cli, "prediction", False) and not hasattr(cli, "viewer"):
+        options["viewer"] = True
+    options["prediction"] = options["prediction"] and options["viewer"]
+    options["prediction_required"] = getattr(cli, "prediction", False) or hasattr(cli, "prediction_log")
+    if options["prediction_required"] and not options["prediction"] and not hasattr(cli, "prediction_log"):
+        parser.error("无窗口预测请指定 --prediction-log 输出文件")
     # TOML 的曲线开关跟随 viewer，命令行仍可单独开启一个曲线窗口。
     for kind in ("torque", "velocity"):
         key = f"{kind}_plot"

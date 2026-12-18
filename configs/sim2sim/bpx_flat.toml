@@ -2,7 +2,7 @@
 # 物理步长、策略分频、动作缩放和观测历史随 ONNX 加载。行走 PD 可在 [policy_pd] 覆盖。
 [paths]
 # 相对路径以 BPX_SuperMimic 工程根目录为起点，也可使用绝对路径。
-policy = "policies/policy.onnx"
+policy = "outputs/flat_braking_v1/model_5000.onnx"
 mjcf = "assets/robots/bpx/mjcf/bpx.xml"
 
 [simulation]
@@ -85,6 +85,9 @@ init_confirm_time = 0.50
 action_blend_duration = 0.30
 
 [visualization]
+prediction = true        # 青色虚影，需策略旁同名 .world.onnx，起身期间隐藏
+prediction_steps = 8     # 每步 20 ms，8 步预览未来 0.16 s
+prediction_alpha = 0.14  # 数值越小越透明
 # --no-viewer 同时关闭配置中的曲线，可用命令行单独开启。
 overlay = true
 follow_camera = true

@@ -22,8 +22,10 @@ def rollout_errors(model, reward, states, actions):
         state, pose, terrain = model(state, action, pose, terrain)
         truth = states[:, i + 1]
         height = truth[:, SCAN][:, 93:94]
-        # 环境可能在步末更新指令，比较两条轨迹时都固定使用窗口起点的指令。
-        reference = torch.cat((states[:, 0, :3], truth[:, 3:48]), 1)
+        # 本步动作对应步初指令。新的指令在下一步才生效。
+        command = states[:, i, :3]
+        reference = torch.cat((command, truth[:, 3:48]), 1)
+        state = torch.cat((command, state[:, 3:]), 1)
         # 固定窗口没有起点前第二个动作，双方均跳过首步二阶差分。
         older = states[:, i - 1, LAST] if i else None
         local = model.terrain(truth, torch.zeros_like(pose)) if reward.motion is not None else height.expand(-1, 15)
@@ -77,6 +79,21 @@ class WorldModelValidator:
         names = ("xy", "yaw", "joint_rad", "dq", "gyro")
         for i, name in enumerate(names, 1):
             metrics[f"validation/{name}_rmse"] = means[i].sqrt()
+        if "phase" in data:
+            from ..tasks.mdp.dynamic_commands import PHASE_NAMES, RECOVERY
+            stages = {name: data["phase"] == index for index, name in enumerate(PHASE_NAMES)}
+            # 零指令后机身可能仍有明显前冲，和已经站稳的帧分开诊断。
+            speed = data["states"][:, :-1, VELOCITY][:, :, :2].norm(dim=-1) / VEL_SCALE
+            stages["recovery_moving"] = (data["phase"] == RECOVERY) & (speed > .2)
+            for name, selected in stages.items():
+                selected = valid & selected
+                if selected.any():
+                    prefix = f"validation_phase/{name}"
+                    mean = errors[selected].mean(0)
+                    metrics[f"{prefix}/count"] = selected.sum()
+                    metrics[f"{prefix}/xy_rmse"] = mean[1].sqrt()
+                    metrics[f"{prefix}/gravity_deg"] = mean[6]
+                    metrics[f"{prefix}/loss"] = mean[0]
         length = valid.shape[1]
         for step in sorted({1, 2, 4, 6, 8, 12, 16, length}):
             if step > length:

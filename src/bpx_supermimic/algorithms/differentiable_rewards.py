@@ -23,6 +23,7 @@ class TrackingReward(nn.Module):
         # 新实验奖励按参考实现乘策略步长并使用对齐权重；旧断点保留原公式。
         self.dt_scale = bool(cfg["rewards"].get("dt_scale", False))
         self.dt = self.ctrl["dt"] * self.ctrl["decimation"]
+        self.energy = cfg["agent"].get("adaptive_energy")
         self.motion = cfg["agent"].get("motion_penalties")
         if self.motion is not None:
             self.feet = FootKinematics(self.ctrl)
@@ -50,6 +51,27 @@ class TrackingReward(nn.Module):
         if "command_threshold" in p[key]:
             value = value * (cmd.abs().amax(1) < p[key]["command_threshold"])
         return value
+
+    def pd_torque(self, previous, action):
+        """动作下发瞬间的名义 PD 力矩。Q 是相对默认站姿的关节角。"""
+        ctrl = self.ctrl
+        error = ctrl["action_scale"] * action - previous[:, Q]
+        torque = ctrl["kp"] * error - ctrl["kd"] * previous[:, DQ] / ctrl["dq_scale"]
+        return torque.clamp(-ctrl["torque_limit"], ctrl["torque_limit"])
+
+    def mechanical_power(self, previous, torque):
+        """策略步起点功率近似（W）。先逐关节取绝对值，正负功不能抵消。"""
+        dq = previous[:, DQ] / self.ctrl["dq_scale"]
+        return (torque * dq).abs().sum(1)
+
+    def energy_terms(self, previous, cmd, torque):
+        """预算只依赖未缩放的指令。idle_w 保证静止时分母严格为正。"""
+        cfg = self.energy
+        speed = torch.linalg.vector_norm(torch.stack(
+            (cmd[:, 0], cmd[:, 1], cfg["yaw_radius_m"] * cmd[:, 2]), dim=1), dim=1)
+        budget = cfg["idle_w"] + cfg["joules_per_m"] * speed
+        power = self.mechanical_power(previous, torque)
+        return cfg["weight"] * torch.exp(-power / budget), power, budget
 
     def motion_terms(self, previous, state, terrain, older_action):
         """未乘 dt 的加权分项。older_action 为 a[t-2]，缺少历史时跳过这一项。"""
@@ -82,9 +104,18 @@ class TrackingReward(nn.Module):
         speed = torch.linalg.vector_norm(vel[:, :, :2], dim=-1)
         target = p["feet_clearance"]["target_height"]
         terms["feet_clearance"] = w["feet_clearance"] * ((height - target).square() * speed).sum(1)
+        clearance_weight = cfg.get("swing_clearance", 0.0)
+        if clearance_weight:
+            deficit = (1. - height / target).clamp_min(0.)
+            terms["swing_clearance"] = -clearance_weight * (deficit.square() * speed).sum(1)
         # 鞋底距 toe_link 原点约 39 mm。近地权重只估计滑动风险，不假设读到了接触力。
         near_ground = torch.sigmoid((.05 - height) / .01)
         terms["near_ground_slip"] = -cfg["near_ground_slip"] * (near_ground * speed.square()).mean(1)
+        ground_weight = cfg.get("stand_ground", 0.0)
+        if ground_weight:
+            # 与最低足相差超过 1 cm 才计费，抵消地形和机身高度的共同预测偏差。
+            lift = (height - height.amin(1, keepdim=True) - .01).clamp_min(0.) / .01
+            terms["stand_ground"] = -ground_weight * standing * lift.square().sum(1)
         terms["stand_foot_speed"] = -cfg["stand_foot_speed"] * standing * vel.square().sum(2).mean(1)
         # 先取四足平均再平方，交替抬落可以相互抵消，不指定哪两条腿配对。
         terms["vertical_sync"] = -cfg["vertical_sync"] * vel[:, :, 2].mean(1).square()
@@ -113,16 +144,14 @@ class TrackingReward(nn.Module):
             reward = reward - self.action_penalty * state[:, LAST].square().mean(1)
             delta = state[:, LAST] - previous[:, LAST]
             reward = reward + w["action_rate_l2"] * delta.square().sum(1)
-            # 按名义 PD 估算发出动作时的力矩，真实执行器还受延迟和增益随机化影响。
-            error = ctrl["action_scale"] * state[:, LAST] - previous[:, Q]
-            torque = ctrl["kp"] * error - ctrl["kd"] * previous[:, DQ] / ctrl["dq_scale"]
-            torque = torque.clamp(-ctrl["torque_limit"], ctrl["torque_limit"])
+            torque = self.pd_torque(previous, state[:, LAST])
             reward = reward + w["dof_torques_l2"] * torque.square().sum(1)
         else:
             reward = (self._tracking(cmd, "track_lin_vel_xy_exp", xy)
-                      + self._tracking(cmd, "track_ang_vel_z_exp", yaw)
-                      + self._tracking(cmd, "track_lin_vel_xy_stand_exp", xy)
-                      + self._tracking(cmd, "track_ang_vel_z_stand_exp", yaw))
+                      + self._tracking(cmd, "track_ang_vel_z_exp", yaw))
+            if self.energy is None:
+                reward = (reward + self._tracking(cmd, "track_lin_vel_xy_stand_exp", xy)
+                          + self._tracking(cmd, "track_ang_vel_z_stand_exp", yaw))
             reward = reward + w["lin_vel_z_l2"] * velocity[:, 2].square()
             reward = reward + w["ang_vel_xy_l2"] * gyro[:, :2].square().sum(1)
             reward = reward + w["flat_orientation_l2"] * state[:, GRAVITY][:, :2].square().sum(1)
@@ -135,10 +164,16 @@ class TrackingReward(nn.Module):
             reward = reward - self.action_penalty * state[:, LAST].square().mean(1)
             delta = state[:, LAST] - previous[:, LAST]
             reward = reward + w["action_rate_l2"] * delta.square().sum(1)
-            error = ctrl["action_scale"] * state[:, LAST] - previous[:, Q]
-            torque = ctrl["kp"] * error - ctrl["kd"] * previous[:, DQ] / ctrl["dq_scale"]
-            torque = torque.clamp(-ctrl["torque_limit"], ctrl["torque_limit"])
-            reward = reward + w["dof_torques_l2"] * torque.square().sum(1)
+            torque = self.pd_torque(previous, state[:, LAST])
+            torque_weight = w["dof_torques_l2"]
+            if self.energy is not None:
+                torque_weight = -self.energy["torque_penalty"]
+                bonus, power, budget = self.energy_terms(previous, cmd, torque)
+                reward = reward + bonus
+                if contributions is not None:
+                    contributions.update(bonus=bonus.detach() * self.dt,
+                                         power_w=power.detach(), budget_w=budget.detach())
+            reward = reward + torque_weight * torque.square().sum(1)
             limits = (torch.relu(state[:, Q] - self.soft_high)
                       + torch.relu(self.soft_low - state[:, Q])).sum(1)
             reward = reward + w["joint_pos_limits"] * limits

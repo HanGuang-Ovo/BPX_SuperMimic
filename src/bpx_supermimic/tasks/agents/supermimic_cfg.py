@@ -3,14 +3,27 @@ from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
+class AdaptiveEnergyCfg:
+    """按指令分配机械功率预算。只影响可微目标，不改变环境评分。"""
+
+    weight: float = 0.30
+    idle_w: float = 10.0             # 静止预算，避免零速除零
+    joules_per_m: float = 90.0       # 每增加 1 m/s，额外允许 90 W
+    yaw_radius_m: float = 0.30       # 转向角速度换算成等效线速度
+    torque_penalty: float = 2.e-5   # 保留弱力矩正则，避免静态大力矩
+
+
+@dataclass(frozen=True)
 class MotionPenaltyCfg:
     """Actor 额外代价，正数表示扣分强度。其余共享项取自 RewardsCfg。"""
 
     stand_action_rate: float = 0.10   # 零指令时的额外一阶差分平方和
     stand_foot_speed: float = 0.25    # 零指令时四足三维速度平方的均值
+    stand_ground: float = 0.10        # 零指令时四足相对最低足过高的平方惩罚
+    swing_clearance: float = 0.15     # 摆动足未抬到目标高度的归一化惩罚
     spacing_scale: float = 0.08       # 只缩放想象奖励中的横纵足距代价
     vertical_sync: float = 0.75       # 四足平均竖直速度的平方
-    near_ground_slip: float = 0.08    # 近地足端水平滑动
+    near_ground_slip: float = 0.20    # 近地足端水平滑动
 
 
 
@@ -59,4 +72,5 @@ class SuperMimicCfg:
     wm_normalize: bool = True       # 世界模型输入/输出使用运行统计量
     use_target_critic: bool = False # 新实验直接用在线 Critic 产生目标
     imagine_obs_noise: bool = True  # 想象帧加入与物理环境一致的观测噪声
+    adaptive_energy: AdaptiveEnergyCfg | None = field(default_factory=AdaptiveEnergyCfg)
     motion_penalties: MotionPenaltyCfg | None = field(default_factory=MotionPenaltyCfg)

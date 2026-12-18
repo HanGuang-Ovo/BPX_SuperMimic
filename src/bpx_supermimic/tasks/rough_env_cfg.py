@@ -36,9 +36,9 @@ class RewardsCfg:
 
     # -- 任务
     "速度跟踪奖励"
-    track_lin_vel_xy_exp = RewardTerm(1.5, dict(command_name="base_velocity", std=0.5))
+    track_lin_vel_xy_exp = RewardTerm(2.0, dict(command_name="base_velocity", std=0.3))
     "角速度跟踪奖励"
-    track_ang_vel_z_exp = RewardTerm(0.75, dict(command_name="base_velocity", std=0.5))
+    track_ang_vel_z_exp = RewardTerm(1.0, dict(command_name="base_velocity", std=0.3))
     "零指令站立：只在三轴指令近零时生效的窄核速度跟踪"
     track_lin_vel_xy_stand_exp = RewardTerm(
         2.5, dict(command_name="base_velocity", std=0.1, command_threshold=0.1)
@@ -68,31 +68,32 @@ class RewardsCfg:
     ang_vel_xy_l2 = RewardTerm(-0.05, {})
     "高度偏离目标惩罚"
     base_height_l2 = RewardTerm(
-        -10.0, dict(asset_cfg="robot", sensor_cfg="height_scanner", target_height=0.42, height_scale=1.0)
+        -10.0, dict(asset_cfg="robot", sensor_cfg="height_scanner", target_height=0.38, height_scale=0.5)
     )
-    # 机械功率总量与电机功率分布（DreamWaQ Table I）。
+    # 机械功率总量与电机功率分布
     joint_power = RewardTerm(-1.0e-5, dict(asset_cfg="policy_joints"))
     power_distribution = RewardTerm(
-        -5.0e-8, dict(asset_cfg="policy_joints", penalty_cap=1.0e8)
+        -1.0e-7, dict(asset_cfg="policy_joints", penalty_cap=1.0e8)
     )
     # 保留原有力矩平方正则。
     dof_torques_l2 = RewardTerm(-1.0e-4, {})
     "关节加速度惩罚"
-    dof_acc_l2 = RewardTerm(-2.5e-7, dict(asset_cfg="robot", penalty_cap=1.0e8))
+    dof_acc_l2 = RewardTerm(-1.0e-6, dict(asset_cfg="robot", penalty_cap=1.0e8))
     "动作变化率惩罚"
-    action_rate_l2 = RewardTerm(-0.005, {})
+    action_rate_l2 = RewardTerm(-0.03, {})
     "二阶动作差分；与一阶项一样使用未乘 scale 的策略动作"
-    action_smoothness_l2 = RewardTerm(-0.01, {})
+    action_smoothness_l2 = RewardTerm(-0.10, {})
     "toe_link 原点相对脚下局部地形的目标高度，按足端水平速度加权"
     feet_clearance = RewardTerm(
         -0.03, dict(asset_cfg="toes", sensor_cfg="height_scanner", target_height=0.10, max_ray_distance=0.15)
     )
     "脚间距惩罚：横向 0.26–0.42 m，同侧前后纵向不小于 0.40 m"
     feet_lateral_distance = RewardTerm(
-        -1.0, dict(asset_cfg="ordered_toes", minimum_distance=0.26, maximum_distance=0.42)
+        -1.5, dict(asset_cfg="ordered_toes", minimum_distance=0.26, maximum_distance=0.42)
     )
+    "脚间距惩罚：纵向不小于 0.40 m"
     feet_longitudinal_distance = RewardTerm(
-        -1.0, dict(asset_cfg="ordered_toes", minimum_distance=0.40)
+        -1.5, dict(asset_cfg="ordered_toes", minimum_distance=0.40)
     )
     "移动/转向时在落脚瞬间评价腾空时间"
     feet_air_time = RewardTerm(
@@ -175,6 +176,20 @@ class CommandGridCfg:
 
 
 @dataclass(frozen=True)
+class DynamicCommandCfg:
+    """仅抽取非站立的平地回合，保留其他地形专项与普通网格。"""
+
+    probability: float = 0.50
+    cruise_vx: tuple[float, float] = (0.50, 1.00)
+    reverse_speed: tuple[float, float] = (0.20, 0.60)
+    slew_rate: tuple[float, float] = (0.75, 2.25)  # m/s²
+    abrupt_stop_probability: float = 0.20
+    cruise_s: tuple[float, float] = (2.0, 4.0)
+    recovery_s: float = 2.5  # 指令真正归零后留出的恢复时间
+    model_weight: float = 2.0  # 只调整制动与恢复帧的世界模型监督权重
+
+
+@dataclass(frozen=True)
 class TaskCfg:
     """速度指令、回合终止和地形升降级。"""
 
@@ -184,6 +199,7 @@ class TaskCfg:
     wz: tuple[float, float] = (-1.5, 1.5)  # rad/s
     standing_probability: float = 0.2
     command_grid: CommandGridCfg | None = field(default_factory=CommandGridCfg)
+    dynamic_commands: DynamicCommandCfg | None = field(default_factory=DynamicCommandCfg)
     # command_grid=None 时，专项直行以外的运动指令沿用均匀抽样。
     flat_forward_probability: float = 0.4
     flat_forward_vx: tuple[float, float] = (0.20, 1.00)

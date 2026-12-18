@@ -21,7 +21,8 @@ _DEFAULTS = {
     "simulation": dict(duration=10.0, viewer=False, realtime=True, verify=False,
                        direct_policy=False, auto_init=False),
     "visualization": dict(overlay=True, follow_camera=True, torque_plot=True, torque_window=10.0,
-                          velocity_plot=False, velocity_window=10.0),
+                          velocity_plot=False, velocity_window=10.0,
+                          prediction=False, prediction_steps=8, prediction_alpha=.14),
     "terrain": dict(
         kind="flat", difficulty=0.3, seed=42,
         complex_sections=COMPLEX_TERRAIN_KINDS, complex_scale=1.0,

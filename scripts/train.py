@@ -6,7 +6,7 @@ from pathlib import Path
 import warp  # Kit 启动前选择本工程的兼容包
 from isaaclab.app import AppLauncher
 
-from bpx_supermimic.config import load_config, validate
+from bpx_supermimic.config import configure_dynamic_commands, configure_rewards, load_config, validate
 from bpx_supermimic.paths import OUTPUTS_DIR
 from bpx_supermimic.tasks import TASK_ID, register
 
@@ -27,11 +27,17 @@ def arguments(play):
         parser.add_argument("--resume", type=Path, help="训练断点 .pt")
         parser.add_argument("--wm-only-iters", type=int, help="仅训练动力学的总轮数，按断点累计")
         parser.add_argument("--real-critic-weight", type=float, help="物理回放价值校准权重，0 关闭")
+        parser.add_argument("--adaptive-energy", action=argparse.BooleanOptionalAction,
+                            help="自适应能量约束；新训练默认开启，续训默认沿用快照")
+        parser.add_argument("--energy-weight", type=float, help="能量奖励权重，0 用于等条件对照")
+        parser.add_argument("--energy-torque-penalty", type=float, help="能量实验的力矩平方扣分系数（非负）")
         parser.add_argument("--motion-penalties", action=argparse.BooleanOptionalAction,
-                            help="启用当前默认的可微运动约束，或用 --no-motion-penalties 关闭")
+                            help="运动约束（含足距、足端净空、站立四足贴地、摆动净空等）；新训练默认开启，可与自适应能量同时使用")
         parser.add_argument("--flat-failure-alignment", action=argparse.BooleanOptionalAction,
                             help="纯平地统一 PhysX 与想象的倾角门限；关闭可复现基线")
         parser.add_argument("--validation-data", type=Path, help="独立采集的 BPX 固定验证集")
+        parser.add_argument("--dynamic-commands", action=argparse.BooleanOptionalAction,
+                            help="平地加入制动、恢复、加减速和反向，旧断点需显式启用")
         parser.add_argument("--validation-interval", type=int, default=20)
         parser.add_argument("--check", action="store_true", help="自动复位和末帧检查，不训练")
         parser.add_argument("--out", type=Path, help="新建实验目录，默认使用时间戳")
@@ -58,9 +64,12 @@ def arguments(play):
         for key in ("wm_only_iters", "real_critic_weight"):
             if getattr(args, key) is not None:
                 cfg["agent"][key] = getattr(args, key)
-        if args.motion_penalties is not None:
-            cfg["agent"]["motion_penalties"] = (load_config()["agent"]["motion_penalties"]
-                                                 if args.motion_penalties else None)
+        try:
+            configure_dynamic_commands(cfg, args.dynamic_commands)
+            configure_rewards(cfg, energy=args.adaptive_energy, motion=args.motion_penalties,
+                              weight=args.energy_weight, torque_penalty=args.energy_torque_penalty)
+        except ValueError as exc:
+            parser.error(str(exc))
         if args.flat_failure_alignment is not None:
             cfg["task"]["flat_failure_alignment"] = args.flat_failure_alignment
         if args.validation_interval < 1:

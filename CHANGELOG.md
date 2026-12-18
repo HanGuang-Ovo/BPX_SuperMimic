@@ -71,3 +71,56 @@
 - 对第 3400 轮策略采集的 512 个起点使用相同想象噪声。直接沿用足距权重时横向项约占新增扣分 84%。将 Actor 足距权重系数设为 0.08、竖直同步权重设为 0.75 后，该占比约 28%，开启前后 Actor 梯度差的 L2 范数约 0.320。参数为初始试验值。
 - 128 组随机姿态和速度与 MuJoCo 正运动学及雅可比对照，最大绝对位置误差 7.53e-8 m、速度误差 7.71e-7 m/s 以内。新增 tests/training/test_motion_penalties.py，训练 22 项、工程 1 项、MuJoCo 12 项均通过。CPU 40 环境从 3400 续训 2 轮并启用 0.25 物理校准和完整验证集。一次在保存后 Isaac Sim 的 SimulationApp.close 出现段错误，同参复跑正常退出，结果相同。新断点未重复传开关又成功续训 1 轮，9 项记录正常。
 - 临时测试断点 ONNX 对照最大绝对误差约 5.07e-7。MuJoCo 平地 0.5 m/s 指令下 8 秒前进 2.84 m，前进和零速膝动作主频仍为 10 Hz 和 20 Hz。短测未证明抖动改善，未验证新版 GPU 长训练、复杂地形表现或实机。
+
+### 13　自适应能量软约束实验
+
+- 从 main 的 7fb7e49 创建本地分支 experiment/adaptive-energy。tasks/agents/supermimic_cfg.py、config.py 和 scripts/train.py 为新训练默认启用 AdaptiveEnergyCfg。显式选择 --motion-penalties 可恢复旧九项约束。普通续训保留断点配置。--energy-weight 0 只关能量奖励，适合相同种子对照。
+- algorithms/differentiable_rewards.py 使用策略步初状态和当前动作估计名义 PD 力矩，限幅后逐关节计算绝对机械功率。指令预算为 10 W 加等效指令速度乘 90 J/m，转向半径取 0.30 m。每步奖励率加入 0.30 × exp(−功率/预算)。力矩平方系数为 −2e−5，保留普通跟踪与静止站姿项，取消额外低速跟踪奖金，不规定步态。环境评分和部署接口保持不变。
+- algorithms/imagination.py、policy_learner.py、supermimic_runner.py 记录 energy/return、energy/power_w、energy/budget_w 和 lab/pd_power_w。更新 README、docs/tutorial.html 与训练回归测试。
+- 验证通过工程检查及 40 项测试（工程 1、训练 27、MuJoCo 12）。用户说明自行启动正式训练前，已在临时目录用 CPU PhysX 40 环境短测 3 轮（含 1 轮模型预热、0.25 物理校准和固定验证集），不重复传开关续训 1 轮成功。用 flat_motion_v1 第 5500 轮采集的 512 个起点，固定想象噪声，权重从 0 改为 0.30 后能量折扣贡献 0.04018，Actor 梯度差的 L2 范数约 0.279。
+- 未启动正式 GPU 长训。当前功率为 50 Hz 名义估计，仍需在训练完成后用物理子步积分、速度跟踪和足端接触验证能效与步态。尚未验证自然步态涌现、复杂地形或实机。
+
+### 14　能量与运动约束同时启用
+
+- config.py：configure_rewards 不再让 --adaptive-energy 与 --motion-penalties 互斥，两项可独立开关或同时开启；validate 允许 adaptive_energy 与 motion_penalties 同时存在，仍要求 dt_scale=True。scripts/train.py 更新两项开关说明。
+- tasks/agents/supermimic_cfg.py：新训练默认同时启用 AdaptiveEnergyCfg 和 MotionPenaltyCfg（足距、足端净空、近地滑动、竖直同步、二阶动作差分、关节加速度、站立动作率与站立足速）。旧断点缺少字段或 motion_penalties 为 None 时仍保持原快照行为；--no-motion-penalties / --no-adaptive-energy 可分别关闭。
+- algorithms/imagination.py：同时开启能量和运动约束时，metrics 同时记录 energy/return、energy/power_w、energy/budget_w 与全部 motion/* 分项，不再用 elif 跳过运动指标。 differentiable_rewards.py 已支持两者相加（能量项后统一乘 dt），本次仅补充配置与指标。
+- 测试：更新 tests/training/test_adaptive_energy.py、test_motion_penalties.py、test_supermimic.py 的默认组合与旧配置兼容断言，新增组合奖励/指标回归；修复 test_standing_and_weak_torque_cost 使用当前奖励权重计算期望值。当前奖励权重以 rough_env_cfg.py 中已有的修改为准（跟踪 2.0/1.0 std=0.3、动作一阶 -0.05、横纵足距 -1.5）。
+- tests/project/test_workspace.py 改为从 configs/sim2sim/bpx_flat.toml 读取已配置的策略路径进行校验；用户已将默认策略指向 outputs/flat_energy_v1/model_4400.onnx，旧断言写死 policy.onnx 已过时。
+- 验证：工程 1 项、训练 28 项、MuJoCo 12 项测试全部通过；check_project 与 Isaac Lab CPU --check 通过。CPU 10 环境 2 轮试训 outputs/combined_smoke_20261218 成功保存断点，metrics.jsonl 同时记录 energy/return、energy/power_w、energy/budget_w 与九项 motion/* 分项（第 2 轮想象回报 0.1323，其中 energy/return 0.0408、power 29.3 W / budget 53.8 W）。未启动新的 GPU 长训练，尚未验证组合奖励对抖动、自然步态和速度跟踪的实际影响。
+
+### 15　增加站立四足贴地与摆动净空约束
+
+- 问题定位：对 `outputs/flat_energy_motion_v1/model_2500.onnx` 在 MuJoCo 平地 6 s 实测。零指令站立时四足接触比例 FL/FR/HL/HR 为 0.99/0.91/0.23/1.00，HL 平均足高约 5.8 cm，其余约 3.5–3.9 cm（单脚悬空约 1.6–2.3 cm）；0.5 m/s 行走时 HL 接触比例仅 0.25，关节/动作主频 6–11 Hz，多数足端高度维持 3.7–5.3 cm，只有小幅高频摆腿，缺少自然抬脚。
+- algorithms/differentiable_rewards.py：`motion_terms` 新增 `swing_clearance`（按 `feet_clearance` 目标高度归一化缺口，乘足端水平速度，推动摆动足抬到目标高度）与 `stand_ground`（仅零指令生效，四足足高相对最低足超过 1 cm 时按超出量平方扣分，抵消地形/机身高度预测的共同偏差）。旧快照缺少字段时 `.get(..., 0.0)` 不添加该项，保持原奖励和指标。
+- tasks/agents/supermimic_cfg.py：`MotionPenaltyCfg` 新增 `stand_ground=0.10`、`swing_clearance=0.15`，并将 `near_ground_slip` 由 0.08 调至 0.20。config.py 的 `validate` 允许旧快照缺少新增字段（要求原有五项、拒绝未知键和非有限/负值）。scripts/train.py 帮助文本同步更新。
+- tasks/rough_env_cfg.py：将 Actor 过弱的二阶动作差分权重 `action_smoothness_l2` 由 -0.01 调至 -0.10，关节加速度权重 `dof_acc_l2` 由 -2.5e-7 调至 -1.0e-6，保留用户已改的跟踪/动作一阶/足距权重。新训练和显式 `--motion-penalties` 续训使用新的运动约束默认值；旧断点不带开关续训仍沿用原快照参数。
+- 测试：更新 tests/training/test_motion_penalties.py（按配置权重校验公式，新增站立四足贴地/摆动净空的数值、梯度和旧字段兼容测试）、test_adaptive_energy.py（组合指标含新增分项）。更新 README 与 docs/tutorial.html 说明。
+- 验证：训练 29 项、工程 1 项、MuJoCo 12 项测试通过，check_project 通过；CPU 10 环境 2 轮策略激活试训 `outputs/motion_fix_policy_smoke_20261218` 成功，metrics.jsonl 同时记录 `motion/stand_ground`、`motion/swing_clearance` 等新增分项（第 2 轮想象回报 0.1792，motion/stand_ground -0.0062，motion/swing_clearance -0.0140）。未启动 GPU 长训；新约束对四脚着地、摆腿幅度和高频抖动的影响，以及实际速度跟踪能力仍需训练后仿真验证。
+
+## 2026-12-19
+
+### 16　MuJoCo 世界模型预测虚影与状态记录
+
+- scripts/export_policy.py 增加 --world-model，从同一断点导出 Actor 和世界模型的一步推演图。保留已有策略与对照向量，核对策略文件后才补充同名 .world.onnx，推理时检查配对摘要。本机已为默认 flat_motion_gait_v1 第 3000 轮补充预测文件，并在 policies/gait_v2_2650.onnx 导出 v2 对照组。
+- sim2sim/prediction.py、monitor.py、viewer.py 从策略周期末的实际状态复制历史，使用起点航向下的地面采样，逐步推演并还原位置、姿态和关节角。用独立 MjData 把青色网格叠加到窗口，等待和起身阶段隐藏。窗口显示未来位置和速度，--prediction-log 可在无窗口时单独记录预测状态。
+- sim2sim/cli.py、config.py 和 configs/sim2sim/bpx_flat.toml 增加显示开关、步数与不透明度。默认平地为 8 步、0.16 秒、0.14。补充 README、docs/tutorial.html、docs/mujoco_prediction.png 和 tests/sim2sim/test_prediction.py。训练回归中旧站姿样本高度 0.42 m 与现目标 0.38 m 产生 0.00128 的差异，tests/training/test_adaptive_energy.py 的期望值已计入该高度代价。未改动训练奖励或控制器。
+- 验证通过工程 1 项、训练 29 项、MuJoCo 15 项和 check_project。平地、粗糙、混合场地各一个起点连续 16 步的 ONNX 与 PyTorch 数值最大差低于 1e-6。默认策略直启与起身各运行 8 秒，开关预测的实际物理 CSV 逐字节一致。EGL 离屏渲染已检查，替代窗口连续 30 帧核对状态栏及虚影几何数量。未实测桌面交互窗口。预测固定当前指令，未来扰动、手柄变化与 PD 覆盖可能导致偏差。
+
+### 17　平地变速、刹车恢复和世界模型专项验证
+
+- tasks/rough_env_cfg.py、tasks/mdp/commands.py 与 dynamic_commands.py 为一半非站立平地回合加入随机巡航、缓刹或急停、零速恢复、起步、加减速和正反换向。动态回合不更新指令网格，保留固定站立、普通网格和其他地形的专项任务。config.py 和 scripts/train.py 为旧断点增加显式 --dynamic-commands 开关，新训练默认开启。
+- storage/replay_buffer.py 与 algorithms 下的 supermimic_runner.py、policy_learner.py、imagination.py 和 wm_learner.py 记录步初阶段，在当前步评分后才更新想象指令，屏蔽回合边界。制动和恢复帧的模型监督相对权重默认 2，原始模型误差保留。未更改 Actor 奖励、网络结构或 MuJoCo 控制。
+- scripts/collect_validation.py、storage/validation_dataset.py 和 algorithms/wm_validator.py 支持 --braking、按实际步初指令评分及制动、恢复、恢复中仍有速度等分组指标。CPU PhysX 使用 v2/3800 和 v1/3000 采集 datasets/bpx_braking_v1.pt，90 个环境，三档初速与三种制动方式。共 2513 个 16 步窗口、40201 个有效转移，其中制动 4720、恢复 34491。独立对照结果保存在 outputs/validation_bpx_braking_v1.json。原验证集保留。
+- 同步 README、docs/tutorial.html 与 tests/training/test_dynamic_commands.py。通过训练 35 项、MuJoCo 15 项、工程 1 项测试及 check_project。旧断点显式启用后通过 Isaac Lab CPU 20 环境复位检查，另在 40 环境采样 850 步，观察到全部阶段，回放、加权损失和变指令想象均正常。未启动正式训练，未验证新策略的停车成功率或 GPU 长训练。
+
+### 18　用同一次刹车对照 PPO 与世界模型策略更新
+
+- docs/tutorial.html 在首页与目录加入三节重点课。从奖励、回报、优势和梯度讲起，用一次停车过程对照 PPO 和本工程更新 Actor 的步骤，再对照 DreamWaQ、HIMLoco 和本工程的训练代码。
+- 增加两个可交互的教学实验。读者可以切换三档刹车力度，观察同分动作的调整方向，也可以改变模型预测，观察预测偏差怎样影响策略。教学数字和 BPX 实测数据分开说明。同步核对世界模型训练、Actor 想象和 MuJoCo 虚影的步数及用途。
+- 在 Chrome 检查目录锚点、图片、交互计算和 1240、390、320 像素宽度下的布局。保留原奖励计算器。本次只改教程与日志，未更改训练代码、配置或启动训练。
+
+### 19　教程支持单文件离线阅读
+
+- docs/tutorial.html 直接嵌入 MuJoCo 预测虚影 PNG，保留原图文件。复制教程时只需 HTML。工程源码与验证文件链接仍依赖对应文件，外部网站链接需要联网。
+- 已核对内嵌图片与原图字节一致。在仅含 HTML 的临时目录中用 Chrome 模拟断网，8 张图片全部加载，18 个章节的目录锚点有效，刹车力度、模型偏差实验和奖励计算器均正常。未在其他设备实测。

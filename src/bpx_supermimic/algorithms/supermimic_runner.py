@@ -62,6 +62,8 @@ class SuperMimicRunner:
         ctrl = self.cfg["control"]
         tilt_threshold = upright_threshold(self.cfg["task"]["tilt_limit"])
         metrics = []
+        powers = []
+        phases = []
         obs_norm = getattr(self.actor, "obs_norm", None)
         for _ in range(steps):
             history, state = env.history, env.state
@@ -71,11 +73,18 @@ class SuperMimicRunner:
             near_limit = (action.abs() >= self.agent["action_bound"] * 0.95).float().mean()
             action.add_(torch.randn_like(action) * self.agent["exploration_std"])
             action.clamp_(-ctrl["action_clip"], ctrl["action_clip"])
+            if self.reward.energy is not None:
+                torque = self.reward.pd_torque(state, action)
+                powers.append(self.reward.mechanical_power(state, torque).mean())
+            phase = None
+            if buffer.phase is not None:
+                phase = env.env.unwrapped.grid_command.dynamic.phase.clone()
+                phases.append(phase)
             target, done, reward, terminated = env.step(action)
             terrain = None
             if buffer.next_terrain is not None:
                 terrain = self.model.terrain(target, target.new_zeros(len(target), 4))
-            buffer.add(history, state, action, target, done, terminated, terrain)
+            buffer.add(history, state, action, target, done, terminated, terrain, phase)
             velocity = target[:, VELOCITY] / VEL_SCALE
             cmd = state[:, :3] / state.new_tensor(ctrl["cmd_scale"])
             xy = (velocity[:, :2] - cmd[:, :2]).square().sum(1)
@@ -84,8 +93,16 @@ class SuperMimicRunner:
             metrics.append(torch.stack((reward.mean(), terminated.float().mean(),
                                         xy.mean(), yaw.mean(), near_limit, tilt)))
         score, falls, xy, yaw, saturation, tilt = torch.stack(metrics).mean(0)
-        return {"lab/action_saturation": saturation, "lab/step_reward": score, "lab/termination_rate": falls,
-                "lab/tilt_exceed_rate": tilt, "lab/xy_rmse": xy.sqrt(), "lab/yaw_rmse": yaw.sqrt()}
+        result = {"lab/action_saturation": saturation, "lab/step_reward": score, "lab/termination_rate": falls,
+                  "lab/tilt_exceed_rate": tilt, "lab/xy_rmse": xy.sqrt(), "lab/yaw_rmse": yaw.sqrt()}
+        if powers:
+            result["lab/pd_power_w"] = torch.stack(powers).mean()
+        if phases:
+            from ..tasks.mdp.dynamic_commands import PHASE_NAMES
+            tags = torch.stack(phases)
+            for i, name in enumerate(PHASE_NAMES):
+                result[f"command/{name}_fraction"] = (tags == i).float().mean()
+        return result
 
     def update(self, buffer):
         agent = self.agent
@@ -135,8 +152,10 @@ class SuperMimicRunner:
                             sources=validator.bank["source_names"], terrains=validator.bank["terrain_names"])
             (output / "validation.json").write_text(json.dumps(metadata, indent=2))
         env.reset()
+        dynamic = base.grid_command.dynamic if base.grid_command is not None else None
         buffer = ReplayBuffer(self.agent["buffer_steps"], env.history,
-                              real_targets=self.agent.get("real_critic_weight", 0.) > 0)
+                              real_targets=self.agent.get("real_critic_weight", 0.) > 0,
+                              brake_weight=dynamic.cfg["model_weight"] if dynamic is not None else None)
         self.collect(env, buffer, self.agent["warmup_steps"])
         end = self.iteration + run["iterations"]
         with SummaryWriter(str(output)) as writer, (output / "metrics.jsonl").open("x") as log:

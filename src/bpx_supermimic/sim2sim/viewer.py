@@ -64,7 +64,7 @@ def open_viewer(robot):
 
 
 def update_overlay(view, robot, command, action, torque, mode, policy_name, controller=None,
-                   force=None):
+                   force=None, prediction=None):
     set_texts = getattr(view, "set_texts", None)
     if set_texts is None:
         return
@@ -88,6 +88,13 @@ def update_overlay(view, robot, command, action, torque, mode, policy_name, cont
         ("|action|max", f"{np.max(np.abs(action)):.3f}"),
         ("|torque|max", f"{np.max(np.abs(torque)):.3f} Nm"),
     )
+    if prediction is not None and prediction.visible:
+        velocity = (*prediction.linear[:2], prediction.angular[2])
+        rows += (
+            (f"prediction +{prediction.horizon:.2f}s (xyz)", " / ".join(
+                f"{x:+.3f}" for x in prediction.data.qpos[:3]) + " m"),
+            ("predicted vx/vy/wz", " / ".join(f"{v:+.2f}" for v in velocity)),
+        )
     if force is not None:
         if force.magnitude > 0.0:
             fx, fy, fz = force.force

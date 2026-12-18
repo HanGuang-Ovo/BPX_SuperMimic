@@ -105,6 +105,8 @@ class AlgorithmTest(unittest.TestCase):
 
     def test_new_reward_scales_by_dt_and_penalizes_limits(self):
         cfg = self.cfg
+        cfg["agent"].pop("adaptive_energy")
+        cfg["agent"].pop("motion_penalties", None)
         cfg["agent"]["survival_bonus"] = 0.
         cfg["agent"]["posture_penalty"] = 0.
         cfg["agent"]["standing_posture_penalty"] = 0.
@@ -129,7 +131,8 @@ class AlgorithmTest(unittest.TestCase):
         cfg = self.cfg
         for key in ("obs_normalize", "critic_normalize", "wm_normalize",
                     "use_target_critic", "imagine_obs_noise", "lr_decay_iters",
-                    "lr_final_frac", "actor_ramp_iters", "standing_posture_penalty"):
+                    "lr_final_frac", "actor_ramp_iters", "standing_posture_penalty",
+                    "adaptive_energy", "motion_penalties"):
             cfg["agent"].pop(key, None)
         cfg["rewards"].pop("dt_scale", None)
         validate(cfg)

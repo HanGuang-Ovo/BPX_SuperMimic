@@ -57,6 +57,12 @@ def load_windows(path, cfg):
         if bank[key].min() < 0 or bank[key].max() >= len(bank[key + "_names"]):
             raise ValueError(f"验证集分组错误 {key}")
     done = bank["terminated"] | bank["truncated"]
+    if "phase" in bank:
+        from ..tasks.mdp.dynamic_commands import PHASE_NAMES
+        phase = bank["phase"]
+        if (phase.shape != valid.shape or phase.dtype != torch.long
+                or phase.min() < 0 or phase.max() >= len(PHASE_NAMES)):
+            raise ValueError("验证集阶段标签无效")
     if (valid[:, 1:] & (~valid | done)[:, :-1]).any() or (done & ~valid).any():
         raise ValueError("验证集跨越了复位或无效帧")
     # 预测器已知起点外力，后续注入的脉冲对开环预测器未知。

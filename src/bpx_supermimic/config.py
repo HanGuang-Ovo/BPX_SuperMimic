@@ -4,7 +4,7 @@ import json
 import math
 
 from .tasks import rough_env_cfg as env
-from .tasks.agents.supermimic_cfg import MotionPenaltyCfg, SuperMimicCfg
+from .tasks.agents.supermimic_cfg import AdaptiveEnergyCfg, MotionPenaltyCfg, SuperMimicCfg
 
 
 def load_config():
@@ -15,6 +15,36 @@ def load_config():
         "rewards": env.reward_defaults(),
     }
     return json.loads(json.dumps(cfg, allow_nan=False))
+
+
+def configure_rewards(cfg, *, energy=None, motion=None, weight=None, torque_penalty=None):
+    """无参数时保留快照。能量与运动约束可同时开关，能量权重为零用于等条件对照。"""
+    agent = cfg["agent"]
+    if motion is not None:
+        agent["motion_penalties"] = asdict(MotionPenaltyCfg()) if motion else None
+    if energy is not None:
+        if energy:
+            if agent.get("adaptive_energy") is None:
+                agent["adaptive_energy"] = asdict(AdaptiveEnergyCfg())
+        else:
+            agent["adaptive_energy"] = None
+    for key, value in (("weight", weight), ("torque_penalty", torque_penalty)):
+        if value is not None:
+            if agent.get("adaptive_energy") is None:
+                raise ValueError("调整能量实验参数需启用 --adaptive-energy")
+            agent["adaptive_energy"][key] = value
+
+
+def configure_dynamic_commands(cfg, enabled):
+    """旧断点按需切换，已调整过的动态参数保留原值。"""
+    task = cfg["task"]
+    if enabled is False:
+        task["dynamic_commands"] = None
+    elif enabled:
+        if task.get("command_grid") is None:
+            raise ValueError("动态指令需要启用 command_grid")
+        if task.get("dynamic_commands") is None:
+            task["dynamic_commands"] = asdict(env.DynamicCommandCfg())
 
 
 def validate(cfg):
@@ -54,9 +84,24 @@ def validate(cfg):
     if "dt_scale" in cfg.get("rewards", {}) and type(cfg["rewards"]["dt_scale"]) is not bool:
         raise ValueError("rewards.dt_scale 必须为布尔值")
     motion = agent.get("motion_penalties")
+    energy = agent.get("adaptive_energy")
+    if energy is not None:
+        if not cfg["rewards"].get("dt_scale", False):
+            raise ValueError("能量实验要求 dt_scale=True")
+        if not isinstance(energy, dict) or energy.keys() != asdict(AdaptiveEnergyCfg()).keys():
+            raise ValueError("adaptive_energy 需要完整的能量参数")
+        if any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in energy.values()):
+            raise ValueError("能量参数必须有限且非负")
+        if min(energy["idle_w"], energy["joules_per_m"], energy["yaw_radius_m"],
+               cfg["control"]["dq_scale"], *cfg["control"]["cmd_scale"]) <= 0:
+            raise ValueError("功率预算、转向半径、速度及指令缩放必须为正")
     if motion is not None:
-        if not isinstance(motion, dict) or motion.keys() != asdict(MotionPenaltyCfg()).keys():
-            raise ValueError("motion_penalties 需要完整的运动约束参数")
+        defaults = asdict(MotionPenaltyCfg())
+        required = {"stand_action_rate", "stand_foot_speed", "spacing_scale",
+                    "vertical_sync", "near_ground_slip"}
+        if (not isinstance(motion, dict) or not required <= set(motion)
+                or not set(motion) <= set(defaults)):
+            raise ValueError("motion_penalties 含未知或缺少基础运动约束参数")
         if any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in motion.values()):
             raise ValueError("运动约束权重必须有限且非负")
         if agent["history_length"] < 2:
@@ -77,6 +122,22 @@ def validate(cfg):
         if not 0 < agent[name] <= 1:
             raise ValueError(f"{name} 必须在 (0, 1] 内")
     task = cfg["task"]
+    dynamic = task.get("dynamic_commands")
+    if dynamic is not None:
+        if not isinstance(dynamic, dict) or dynamic.keys() != asdict(env.DynamicCommandCfg()).keys():
+            raise ValueError("dynamic_commands 配置不完整")
+        for key in ("probability", "abrupt_stop_probability"):
+            if not 0 <= dynamic[key] <= 1:
+                raise ValueError(f"{key} 须在 [0, 1] 内")
+        for key in ("cruise_vx", "reverse_speed", "slew_rate", "cruise_s"):
+            low, high = dynamic[key]
+            if not 0 < low <= high or not math.isfinite(high):
+                raise ValueError(f"{key} 需要递增的正数范围")
+        if dynamic["recovery_s"] <= 0 or dynamic["model_weight"] <= 0:
+            raise ValueError("恢复时间和世界模型监督权重须为正")
+        if task.get("command_grid") is not None and (
+                dynamic["cruise_vx"][1] > task["vx"][1] or -dynamic["reverse_speed"][1] < task["vx"][0]):
+            raise ValueError("动态指令超出任务的 vx 范围")
     if type(task.get("flat_failure_alignment", False)) is not bool:
         raise ValueError("flat_failure_alignment 必须为布尔值")
     width = task.get("flat_tilt_softness", 0.02)

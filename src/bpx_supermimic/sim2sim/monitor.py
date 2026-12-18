@@ -25,6 +25,23 @@ def open_monitor(args, robot):
     with ExitStack() as stack:
         monitor = Monitor(args, robot)
         ctrl = robot.control
+        log = getattr(args, "prediction_log", None)
+        if getattr(args, "prediction", False) or log:
+            from .prediction import Prediction, load_prediction
+            path = args.policy.with_suffix(".world.onnx")
+            if not path.is_file():
+                message = f"缺少 {path}，请用 scripts/export_policy.py 加 --world-model 导出"
+                if args.prediction_required:
+                    raise RuntimeError(message)
+                print(f"{message}，此次跳过虚影。", file=sys.stderr)
+            else:
+                session = load_prediction(args.policy)
+                stream = None
+                if log:
+                    log.parent.mkdir(parents=True, exist_ok=True)
+                    stream = stack.enter_context(log.open("x", encoding="utf-8", newline=""))
+                monitor.prediction = Prediction(robot, session, args.prediction_steps,
+                                                args.prediction_alpha, stream)
         if getattr(args, "torque_plot", False):
             from .torque_plot import TorquePlot
             chart = TorquePlot(robot.joint_names, robot.policy_pd["torque_limit"], ctrl["dt"], args.torque_window)
@@ -49,6 +66,9 @@ class Monitor:
         self.overlay = getattr(args, "overlay", True)
         self.viewer = self.torque = self.velocity = self.writer = None
         self.mouse_force = None
+        self.prediction = None
+        self.show_prediction = getattr(args, "prediction", False)
+        self.physics_steps = 0
 
     def physics_lock(self):
         """物理步与窗口自带的扰动力写入互斥，无窗口时为无操作。"""
@@ -64,6 +84,12 @@ class Monitor:
     def sample(self, command, action, target, mode, controller):
         """必须在 mj_step 后读取实际关节力矩，不能用 PD 指令代替。"""
         robot = self.robot
+        if self.prediction is not None:
+            self.physics_steps += 1
+            if controller != "policy":
+                self.prediction.visible = False
+            elif self.physics_steps % robot.control["decimation"] == 0:
+                self.prediction.update(command)
         if self.torque is not None or self.writer is not None:
             torque = robot.actuator_torque()
             if self.torque is not None:
@@ -83,8 +109,12 @@ class Monitor:
             self.viewer.cam.lookat[:] = self.robot.data.qpos[:3]
         if self.mouse_force is not None:
             self.mouse_force.draw(self.viewer)
+        preview = self.prediction if self.show_prediction else None
+        if preview is not None:
+            preview.draw(self.viewer)
         if self.overlay:
             update_overlay(self.viewer, self.robot, command, action, self.robot.actuator_torque(),
-                           mode, self.policy_name, controller, force=self.mouse_force)
+                           mode, self.policy_name, controller, force=self.mouse_force,
+                           prediction=preview)
         self.viewer.sync()
         return True

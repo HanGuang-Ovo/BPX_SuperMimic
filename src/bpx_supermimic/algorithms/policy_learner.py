@@ -19,15 +19,16 @@ def lambda_returns(rewards, continuation, values, tail, mix):
 
 
 def improve(actor, critic, model, target, reward_fn, buffer, optimizers, agent):
-    sample = buffer.sample(agent["policy_batch"], 1)
+    sample, commands = buffer.sample_policy(agent["policy_batch"], agent["horizon"])
     if getattr(critic, "input_norm", None) is not None:
         state = sample[0]
         terrain = model.terrain(state, state.new_zeros(len(state), 4))
         critic.input_norm.update(torch.cat((state[:, :48], terrain), dim=1))
     value_net = target if agent.get("use_target_critic", True) else critic
-    motion_metrics = {}
+    reward_metrics = {}
     with frozen(value_net):
-        loss, trajectory, tail = imagine(actor, model, value_net, reward_fn, sample, agent, motion_metrics)
+        loss, trajectory, tail = imagine(actor, model, value_net, reward_fn, sample, agent,
+                                         reward_metrics, commands=commands)
     norm = optimize(loss, actor, optimizers["actor"], agent["grad_clip"])
     states, terrain, rewards, continuation, weights = [torch.stack(x) for x in zip(*trajectory)]
     inputs = states.flatten(0, 1), terrain.flatten(0, 1)
@@ -37,7 +38,7 @@ def improve(actor, critic, model, target, reward_fn, buffer, optimizers, agent):
     short = (weights * rewards).sum() / weights[0].sum().clamp_min(1)
     metrics = {"policy/return": -loss.detach(), "policy/grad": norm,
                "policy/short_return": short, "policy/tail_return": -loss.detach() - short}
-    metrics.update(motion_metrics)
+    metrics.update(reward_metrics)
     real_weight = agent.get("real_critic_weight", 0.)
     real = None
     if real_weight:

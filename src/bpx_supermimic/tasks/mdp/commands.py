@@ -5,16 +5,19 @@ from isaaclab.utils import configclass
 
 from ..terrain_progress import sample_forward
 from .command_grid import GridAdaptiveCommandScheduler
+from .dynamic_commands import DynamicCommands
 
 
 class GridVelocityCommand(CommandTerm):
-    """站立和专项直行固定整回合，只有普通运动指令参与网格课程。"""
+    """独立采样站立、平地变速、专项直行与网格回合，只有后者更新网格。"""
 
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
         self.robot = env.scene["robot"]
         self.grid = GridAdaptiveCommandScheduler(device=self.device, **cfg.grid_params)
         self._command = torch.zeros(self.num_envs, 3, device=self.device)
+        dynamic = env.cfg.settings["task"].get("dynamic_commands")
+        self.dynamic = DynamicCommands(self._command, dynamic, env.step_dt) if dynamic else None
         self.is_standing_env = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self.cell = torch.full_like(self.command_counter, -1)  # -1 表示不参与网格统计
         self.steps = self.command_counter.clone()
@@ -72,6 +75,10 @@ class GridVelocityCommand(CommandTerm):
             )
             self._command[reset_ids] = forward
             fixed |= self._command[env_ids, 0] > 0
+        if self.dynamic is not None and reset_ids.numel():
+            eligible = self._env.terrain_progress.flat[reset_ids] & ~self.is_standing_env[reset_ids]
+            self.dynamic.reset(reset_ids, eligible, self._command)
+            fixed |= self.dynamic.active[env_ids]
         fixed_ids = env_ids[fixed]
         self.cell[fixed_ids] = -1
         self.time_left[fixed_ids] = torch.inf
@@ -88,8 +95,8 @@ class GridVelocityCommand(CommandTerm):
         pass
 
     def _update_command(self):
-        # 指令在每个采样区间保持不变。
-        pass
+        if self.dynamic is not None:
+            self.dynamic.advance(self._command)
 
 
 @configclass
