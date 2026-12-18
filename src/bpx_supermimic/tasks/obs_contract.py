@@ -1,0 +1,10 @@
+"""以下切片均作用于末维。前 45 维按部署顺序，后三组仅训练时可见。"""
+COMMAND = slice(0, 3)
+GYRO = slice(3, 6)
+GRAVITY = slice(6, 9)
+Q = slice(9, 21)
+DQ = slice(21, 33)
+LAST = slice(33, 45)
+VELOCITY = slice(45, 48)
+FORCE = slice(48, 51)
+SCAN = slice(51, 238)  # Lab height_scan = 5 × (根高度 - 地面高度 - 0.5)

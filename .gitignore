@@ -1,0 +1,10 @@
+outputs/
+.training-deps/
+__pycache__/
+.pytest_cache/
+*.pyc
+policies/*.onnx
+policies/*.npz
+policies/*.pt
+
+datasets/*.pt
